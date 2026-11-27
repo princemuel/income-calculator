@@ -29,6 +29,7 @@ __pycache__
 !.yarn/releases
 !.yarn/plugins
 !.yarn/versions
+vendor
 
 # TypeScript v1 declaration files
 typings/
@@ -1379,3 +1380,5 @@ example
 # generated native folders
 /ios
 /android
+
+.direnv
