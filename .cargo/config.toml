@@ -1,5 +1,8 @@
-[build]
-target = "riscv64gc-unknown-none-elf"
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[registry]
+global-min-publish-age = "3 days"
 
 [target.riscv64gc-unknown-none-elf]
-rustflags = ["-Cforce-frame-pointers=yes"]
+rustflags = ["-C", "force-frame-pointers=yes"]
