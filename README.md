@@ -27,20 +27,38 @@ cargo build --release
 ```
 
 ```bash
-cargo objcopy --bin rvnoskrnl -- --strip-all -O binary rvnoskrnl.bin
+cargo objcopy --release --bin rvnoskrnl -- --strip-all \
+-O binary target/riscv64gc-unknown-none-elf/release/rvnoskrnl.bin
 ```
 
 ```bash
 qemu-system-riscv64 \
   -machine virt \
   -nographic \
-  -bios bootloader/rustsbi-qemu.bin \
+  -bios ./bootloader/rustsbi-qemu.bin \
   -device loader,file=target/riscv64gc-unknown-none-elf/release/rvnoskrnl.bin,addr=0x80200000
 ```
 
 This will build the kernel and launch it inside a QEMU RISC-V 64 virtual machine.
 
 ## Prerequisites
+
+### Workspace layout
+
+```console
+ravenos/
+├── Cargo.toml                 # virtual workspace manifest
+├── rust-toolchain.toml        # pinned toolchain + riscv64gc target
+├── .cargo/config.toml         # alias, target rustflags, supply-chain settings
+├── firmware/rustsbi-qemu.bin  # optional: custom SBI blob (QEMU's OpenSBI works by default)
+└── crates/
+    ├── abi/                   # package raven-abi:   syscall ids, errno, shared types
+    ├── libraven/              # package libraven:    user runtime (_start, panic, syscalls,  println!)
+    ├── init/                  # package raven-init:  first user process (U-mode)
+    ├── kernel/                # package raven-kernel: S-mode kernel
+    └── xtask/                 # package xtask:       host build/run tool
+
+```
 
 ### Rust Toolchain
 

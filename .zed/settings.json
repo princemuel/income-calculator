@@ -11,9 +11,9 @@
         "external": {
           "command": "shfmt",
           // Change `--indent 2` to match your preferred tab_size
-          "arguments": ["--filename", "{buffer_path}", "--indent", "2"],
-        },
-      },
+          "arguments": ["--filename", "{buffer_path}", "--indent", "2"]
+        }
+      }
     }
   },
   "lsp": {
@@ -24,10 +24,10 @@
         "assist": { "preferSelf": true, "emitMustUse": true },
         "cargo": {
           "allTargets": false,
-          "extraArgs": ["-Zjson-target-spec", "-Zunstable-options"],
-          "extraEnv": { "RUSTFLAGS": "-Zunstable-options", "CARGO_LOG": "info" },
+          // "extraArgs": ["-Zjson-target-spec", "-Zunstable-options"],
+          // "extraEnv": { "RUSTFLAGS": "-Zunstable-options", "CARGO_LOG": "info" },
           "features": [],
-          "targetDir": true,
+          "targetDir": true
         },
         "check": { "command": "clippy" },
         "checkOnSave": true,
@@ -38,20 +38,20 @@
           "prefix": "crate",
           "merge": { "glob": true },
           "preferNoStd": true,
-          "preferPrelude": true,
+          "preferPrelude": true
         },
         "inlayHints": {
           "typeHints": { "enable": false },
           "chainingHints": { "enable": false },
-          "parameterHints": { "enable": false },
+          "parameterHints": { "enable": false }
         },
         "rustfmt": { "extraArgs": ["+nightly"] },
         "semanticHighlighting": {
           "doc": { "comment": { "inject": { "enable": true } } },
-          "punctuation": { "enable": true, "specialization": { "enable": true } },
+          "punctuation": { "enable": true, "specialization": { "enable": true } }
         },
-        "textExplorer": true,
-      },
-    },
-  },
+        "textExplorer": true
+      }
+    }
+  }
 }

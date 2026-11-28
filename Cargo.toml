@@ -1,8 +1,10 @@
 #:schema https://www.schemastore.org/cargo.json
 
 [workspace]
-resolver = "3"
-members  = ["crates/kernel", "crates/user"]
+resolver        = "3"
+members         = ["crates/*"]
+# Critical: a bare `cargo build` must not try to compile no_std crates for the host.
+default-members = ["crates/xtask"]
 
 [workspace.package]
 version    = "0.1.0"
@@ -12,11 +14,6 @@ license    = "MIT OR Apache-2.0"
 publish    = false
 
 [workspace.dependencies]
-############################
-log    = "0.4"
-riscv  = "0.16"
-sbi-rt = "0.0.4"
-spin   = "0.12"
 
 [workspace.lints.clippy]
 # ── Groups (priority -1 so every individual entry below overrides them) ──────────────
@@ -220,10 +217,8 @@ variant_size_differences      = "warn"
 # unused_crate_dependencies = "warn"  # per crate; noisy with dev-dependencies
 
 [profile.dev]
-opt-level       = 1  # 0 works, but stack use and boot timing get worse
-debug           = true
-overflow-checks = true
-panic           = "abort"
+opt-level = 1  # 0 works, but stack use and boot timing get worse
+panic     = "abort"
 
 [profile.dev.package."*"]
 opt-level = 3
