@@ -1,7 +1,7 @@
 #:schema https://www.schemastore.org/rust-toolchain.json
 
 [toolchain]
-channel    = "stable"
+channel    = "nightly"
 profile    = "minimal"
 targets    = ["riscv64gc-unknown-none-elf"]
 components = ["clippy", "rustfmt", "rust-analyzer", "rust-src", "llvm-tools"]
