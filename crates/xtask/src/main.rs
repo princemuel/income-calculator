@@ -1,6 +1,6 @@
-//! Build/run helper: `cargo xtask <build|run|debug> [--release] [--sbi
-//! <path>]`. Runs on the host; everything else in the workspace targets
-//! `riscv64gc-unknown-none-elf`.
+//! Build/run helper: `cargo xtask <build|run|debug|gdb> [--release] [--sbi
+//! <path>] [--gdb] [--gdb-port <port>]`. Runs on the host; everything else in
+//! the workspace targets `riscv64gc-unknown-none-elf`.
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::{env, fs};
@@ -8,24 +8,31 @@ use std::{env, fs};
 const TARGET: &str = "riscv64gc-unknown-none-elf";
 const KERNEL_PACKAGE: &str = "raven-kernel";
 const INIT_PACKAGE: &str = "raven-init";
+const DEFAULT_GDB_PORT: u16 = 1234;
 
 const USAGE: &str = "\
-usage: cargo xtask <command> [options]
+usage: cargo xtask <command> [options] [-- <extra args>...]
 
 commands:
   build    build init (user space) and the kernel
   run      build, then boot the kernel in QEMU
-  debug    like run, but halt at startup and wait for GDB on tcp::1234
+  debug    like run, but halt at startup and wait for GDB
+  gdb      attach gdb-multiarch with kernel and init symbols loaded
 
 options:
-  --release        optimized build
-  --sbi <path>     use this SBI firmware (e.g. firmware/rustsbi-qemu.bin);
-                   default is QEMU's bundled OpenSBI";
+  --release          optimized build / use release symbols
+  --sbi <path>       use this SBI firmware (e.g. firmware/rustsbi-qemu.bin);
+                     default is QEMU's bundled OpenSBI
+  --gdb              enable the GDB stub on `run` without halting at startup
+  --gdb-port <port>  use tcp::<port> for QEMU/GDB (default: 1234; implies --gdb)";
 
 #[derive(Debug, Default)]
 struct Options {
     release: bool,
     sbi: Option<PathBuf>,
+    gdb: bool,
+    gdb_port: Option<u16>,
+    extra_args: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -45,7 +52,20 @@ fn try_main() -> Result<(), String> {
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--" => {
+                options.extra_args.extend(args);
+                break;
+            }
             "--release" => options.release = true,
+            "--gdb" => options.gdb = true,
+            "--gdb-port" => {
+                let raw = args.next().ok_or("--gdb-port needs a port number")?;
+                let port = raw
+                    .parse()
+                    .map_err(|err| format!("invalid port `{raw} {err}`"))?;
+                options.gdb = true;
+                options.gdb_port = Some(port);
+            }
             "--sbi" => {
                 let path = args.next().ok_or("--sbi needs a path")?;
                 options.sbi = Some(PathBuf::from(path));
@@ -54,22 +74,82 @@ fn try_main() -> Result<(), String> {
         }
     }
 
+    let port = options.gdb_port.unwrap_or(DEFAULT_GDB_PORT);
     let root = workspace_root();
     match command.as_str() {
-        "build" => build(&root, &options).map(|_| ()),
+        "build" => {
+            if !options.extra_args.is_empty() {
+                return Err("`build` does not accept trailing `--` arguments".to_owned());
+            }
+            build(&root, &options).map(|_| ())
+        }
         "run" => {
             let kernel = build(&root, &options)?;
-            qemu(&root, &kernel, &options, DebugMode::Normal)
+            let stub =
+                if options.gdb { GdbStub::EnabledNoWait { port } } else { GdbStub::Disabled };
+            qemu(&root, &kernel, &options, stub)
         }
         "debug" => {
             let kernel = build(&root, &options)?;
-            qemu(&root, &kernel, &options, DebugMode::WaitsForGdb)
+            qemu(&root, &kernel, &options, GdbStub::WaitForAttach { port })
         }
+        "gdb" => attach_gdb(&root, options.release, port, &options.extra_args),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
         }
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
+    }
+}
+
+/// Launches `gdb-multiarch` configured for RV64 with both kernel and init
+/// symbols.
+fn attach_gdb(root: &Path, release: bool, port: u16, extra_args: &[String]) -> Result<(), String> {
+    let out_dir = artifact_dir(root, release);
+    let kernel = out_dir.join(KERNEL_PACKAGE);
+    let init = out_dir.join(INIT_PACKAGE);
+
+    if !kernel.is_file() {
+        return Err(format!(
+            "kernel ELF not found at {} (run `cargo xtask build{}` first)",
+            kernel.display(),
+            if release { " --release" } else { "" }
+        ));
+    }
+
+    let init_args = init
+        .is_file()
+        .then(|| ["-ex".to_owned(), format!("add-symbol-file {}", init.display())])
+        .into_iter()
+        .flatten();
+
+    exec_or_run(
+        Command::new("gdb-multiarch")
+            .current_dir(root)
+            .arg("-n")
+            .args(["-ex", "set confirm off"])
+            .args(["-ex", "set pagination off"])
+            .args(["-ex", "set architecture riscv:rv64"])
+            .args(["-ex", "set disassemble-next-line auto"])
+            .args(["-ex", "set riscv use-compressed-breakpoints yes"])
+            .arg(&kernel)
+            .args(init_args)
+            .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+            .args(extra_args),
+    )
+}
+
+fn exec_or_run(cmd: &mut Command) -> Result<(), String> {
+    cfg_select! {
+        unix => {
+            use std::os::unix::process::CommandExt as _;
+            let err = cmd.exec();
+            Err(format!(
+                "failed to exec `{}`: {err} (is it installed and on PATH?)",
+                cmd.get_program().to_string_lossy()
+            ))
+        }
+        _ => run(cmd),
     }
 }
 
@@ -140,24 +220,42 @@ fn cargo_build(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DebugMode {
-    Normal,
-    WaitsForGdb,
+enum GdbStub {
+    Disabled,
+    EnabledNoWait { port: u16 },
+    WaitForAttach { port: u16 },
 }
-impl DebugMode {
-    pub(crate) const fn get_qemu_args(self) -> &'static [&'static str] {
-        match self {
-            Self::Normal => &[],
-            Self::WaitsForGdb => &["-s", "-S"],
-        }
+
+impl GdbStub {
+    fn qemu_args(self) -> impl Iterator<Item = String> {
+        let args = match self {
+            Self::Disabled => [None, None, None],
+            Self::EnabledNoWait { port } => {
+                [Some("-gdb".to_owned()), Some(format!("tcp::{port}")), None]
+            }
+            Self::WaitForAttach { port } => {
+                [Some("-gdb".to_owned()), Some(format!("tcp::{port}")), Some("-S".to_owned())]
+            }
+        };
+
+        args.into_iter().flatten()
+    }
+
+    fn print_hint(self, release: bool) {
+        let (label, port) = match self {
+            Self::Disabled => return,
+            Self::EnabledNoWait { port } => ("GDB stub listening (non-blocking)", port),
+            Self::WaitForAttach { port } => ("waiting for GDB", port),
+        };
+        let rel = if release { " --release" } else { "" };
+        let port_flag =
+            if port == DEFAULT_GDB_PORT { String::new() } else { format!(" --gdb-port {port}") };
+        eprintln!("{label}: attach with `cargo xtask gdb{rel}{port_flag}`");
     }
 }
 
-fn qemu(root: &Path, kernel: &Path, options: &Options, mode: DebugMode) -> Result<(), String> {
-    // -s = gdbserver on :1234, -S = freeze CPU until a debugger attaches.
-    if mode == DebugMode::WaitsForGdb {
-        eprintln!("waiting for GDB: gdb-multiarch {} -ex 'target remote :1234'", kernel.display());
-    }
+fn qemu(root: &Path, kernel: &Path, options: &Options, stub: GdbStub) -> Result<(), String> {
+    stub.print_hint(options.release);
 
     let sbi = options
         .sbi
@@ -171,8 +269,8 @@ fn qemu(root: &Path, kernel: &Path, options: &Options, mode: DebugMode) -> Resul
         .arg(sbi)
         .arg("-kernel")
         .arg(kernel)
-        // -s = gdbserver on :1234, -S = freeze the CPU until a debugger attaches.
-        .args(mode.get_qemu_args()))
+        .args(stub.qemu_args())
+        .args(&options.extra_args))
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {
