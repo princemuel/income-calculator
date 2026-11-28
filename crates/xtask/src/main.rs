@@ -22,18 +22,18 @@ options:
   --sbi <path>     use this SBI firmware (e.g. firmware/rustsbi-qemu.bin);
                    default is QEMU's bundled OpenSBI";
 
+#[derive(Debug, Default)]
 struct Options {
     release: bool,
     sbi: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
-    match try_main() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("xtask: {message}");
-            ExitCode::FAILURE
-        }
+    if let Err(message) = try_main() {
+        eprintln!("xtask: {message}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -41,7 +41,7 @@ fn try_main() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_else(|| "help".to_string());
 
-    let mut options = Options { release: false, sbi: None };
+    let mut options = Options::default();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -59,11 +59,11 @@ fn try_main() -> Result<(), String> {
         "build" => build(&root, &options).map(|_| ()),
         "run" => {
             let kernel = build(&root, &options)?;
-            qemu(&root, &kernel, &options, false)
+            qemu(&root, &kernel, &options, DebugMode::Normal)
         }
         "debug" => {
             let kernel = build(&root, &options)?;
-            qemu(&root, &kernel, &options, true)
+            qemu(&root, &kernel, &options, DebugMode::WaitsForGdb)
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -80,7 +80,7 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
 
     cargo_build(root, INIT_PACKAGE, options.release, None)?;
 
-    // Embed a debug-stripped copy of init; the full ELF stays in target/ for
+    // Embed a debug-stripped copy of init; the full ELF stays in target for
     // GDB.
     let init_elf = out_dir.join(INIT_PACKAGE);
     let embedded = out_dir.join("init.embedded.elf");
@@ -139,15 +139,31 @@ fn cargo_build(
         .envs(init_elf.map(|path| ("RAVEN_INIT_ELF", path))))
 }
 
-fn qemu(root: &Path, kernel: &Path, options: &Options, wait_for_gdb: bool) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DebugMode {
+    Normal,
+    WaitsForGdb,
+}
+impl DebugMode {
+    pub(crate) const fn get_qemu_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Normal => &[],
+            Self::WaitsForGdb => &["-s", "-S"],
+        }
+    }
+}
+
+fn qemu(root: &Path, kernel: &Path, options: &Options, mode: DebugMode) -> Result<(), String> {
     // -s = gdbserver on :1234, -S = freeze CPU until a debugger attaches.
-    if wait_for_gdb {
+    if mode == DebugMode::WaitsForGdb {
         eprintln!("waiting for GDB: gdb-multiarch {} -ex 'target remote :1234'", kernel.display());
     }
+
     let sbi = options
         .sbi
         .as_deref()
         .map_or_else(|| "default".as_ref(), Path::as_os_str);
+
     run(Command::new("qemu-system-riscv64")
         .current_dir(root)
         .args(["-machine", "virt", "-m", "128M", "-nographic", "-serial", "mon:stdio"])
@@ -156,7 +172,7 @@ fn qemu(root: &Path, kernel: &Path, options: &Options, wait_for_gdb: bool) -> Re
         .arg("-kernel")
         .arg(kernel)
         // -s = gdbserver on :1234, -S = freeze the CPU until a debugger attaches.
-        .args(wait_for_gdb.then_some(["-s", "-S"]).into_iter().flatten()))
+        .args(mode.get_qemu_args()))
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {
