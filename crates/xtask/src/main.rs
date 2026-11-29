@@ -1,6 +1,8 @@
 //! Build/run helper: `cargo xtask <build|run|debug|gdb> [--release] [--sbi
-//! <path>] [--gdb] [--gdb-port <port>]`. Runs on the host; everything else in
+//! <path>] [--gdb] [--port <port>]`. Runs on the host; everything else in
 //! the workspace targets `riscv64gc-unknown-none-elf`.
+#![expect(clippy::std_instead_of_alloc)]
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::{env, fs};
@@ -9,6 +11,8 @@ const TARGET: &str = "riscv64gc-unknown-none-elf";
 const KERNEL_PACKAGE: &str = "raven-kernel";
 const INIT_PACKAGE: &str = "raven-init";
 const DEFAULT_GDB_PORT: u16 = 1234;
+const GDB_CANDIDATES: &[&str] = &["gdb-multiarch", "riscv64-elf-gdb", "riscv64-unknown-elf-gdb"];
+const QEMU_BIN: &str = "qemu-system-riscv64";
 
 const USAGE: &str = "\
 usage: cargo xtask <command> [options] [-- <extra args>...]
@@ -17,21 +21,21 @@ commands:
   build    build init (user space) and the kernel
   run      build, then boot the kernel in QEMU
   debug    like run, but halt at startup and wait for GDB
-  gdb      attach gdb-multiarch with kernel and init symbols loaded
+  gdb      attach a RISC-V gdb with kernel and init symbols loaded
 
 options:
   --release          optimized build / use release symbols
   --sbi <path>       use this SBI firmware (e.g. firmware/rustsbi-qemu.bin);
                      default is QEMU's bundled OpenSBI
   --gdb              enable the GDB stub on `run` without halting at startup
-  --gdb-port <port>  use tcp::<port> for QEMU/GDB (default: 1234; implies --gdb)";
+  --port <port>      use tcp::<port> for QEMU/GDB (default: 1234; implies --gdb)";
 
 #[derive(Debug, Default)]
 struct Options {
     release: bool,
     sbi: Option<PathBuf>,
     gdb: bool,
-    gdb_port: Option<u16>,
+    port: Option<u16>,
     extra_args: Vec<String>,
 }
 
@@ -58,13 +62,13 @@ fn try_main() -> Result<(), String> {
             }
             "--release" => options.release = true,
             "--gdb" => options.gdb = true,
-            "--gdb-port" => {
-                let raw = args.next().ok_or("--gdb-port needs a port number")?;
+            "--port" => {
+                let raw = args.next().ok_or("--port needs a port number")?;
                 let port = raw
                     .parse()
-                    .map_err(|err| format!("invalid port `{raw} {err}`"))?;
+                    .map_err(|err| format!("invalid port `{raw}`: {err}"))?;
                 options.gdb = true;
-                options.gdb_port = Some(port);
+                options.port = Some(port);
             }
             "--sbi" => {
                 let path = args.next().ok_or("--sbi needs a path")?;
@@ -74,7 +78,7 @@ fn try_main() -> Result<(), String> {
         }
     }
 
-    let port = options.gdb_port.unwrap_or(DEFAULT_GDB_PORT);
+    let port = options.port.unwrap_or(DEFAULT_GDB_PORT);
     let root = workspace_root();
     match command.as_str() {
         "build" => {
@@ -102,9 +106,77 @@ fn try_main() -> Result<(), String> {
     }
 }
 
+/// Searches `PATH` for the first matching executable name (appending `.exe` on
+/// Windows).
+fn find_in_path<I, S>(candidates: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let paths = env::var_os("PATH")?;
+
+    candidates.into_iter().find_map(|candidate| {
+        let candidate = candidate.as_ref();
+        let bin_name = if env::consts::EXE_SUFFIX.is_empty() {
+            Cow::Borrowed(candidate)
+        } else {
+            Cow::Owned(format!("{candidate}{}", env::consts::EXE_SUFFIX))
+        };
+
+        env::split_paths(&paths)
+            .map(|dir| dir.join(bin_name.as_ref()))
+            .find(|full| full.is_file())
+    })
+}
+
+/// Resolves `qemu-system-riscv64` from `$QEMU` or `PATH` with OS-specific
+/// install hints.
+fn find_qemu() -> Result<PathBuf, String> {
+    if let Some(qemu) = env::var_os("QEMU") {
+        return Ok(PathBuf::from(qemu));
+    }
+
+    find_in_path([QEMU_BIN]).ok_or_else(|| {
+        let hint = cfg_select! {
+            target_os = "macos" => "install via Homebrew: `brew install qemu`",
+            target_os = "linux" => {
+                "install via your package manager:\n  - Arch Linux:    sudo pacman -S \
+                 qemu-system-riscv\n  - Ubuntu/Debian: sudo apt install qemu-system-misc\n  - \
+                 Fedora:        sudo dnf install qemu-system-riscv"
+            }
+            target_os = "windows" => "install QEMU for Windows or run inside WSL2",
+            _ => "install QEMU with RISC-V 64 support and ensure it is on PATH",
+        };
+        format!("`{QEMU_BIN}` not found on PATH (set $QEMU to override)\n{hint}")
+    })
+}
+
+/// Resolves the RISC-V GDB binary from `$GDB` or `PATH`.
+fn find_gdb() -> Result<PathBuf, String> {
+    if let Some(gdb) = env::var_os("GDB") {
+        return Ok(PathBuf::from(gdb));
+    }
+
+    find_in_path(GDB_CANDIDATES).ok_or_else(|| {
+        let hint = cfg_select! {
+            target_os = "macos" => "install via Homebrew: `brew install riscv64-elf-gdb`",
+            target_os = "linux" => {
+                "install via your package manager:\n  - Arch Linux:    sudo pacman -S \
+                 riscv64-elf-gdb\n  - Ubuntu/Debian: sudo apt install gdb-multiarch"
+            }
+            _ => "install a RISC-V capable GDB and ensure it is on PATH",
+        };
+        format!(
+            "no RISC-V GDB found on PATH (tried: {}; set $GDB to override)\n{hint}",
+            GDB_CANDIDATES.join(", ")
+        )
+    })
+}
+
 /// Launches `gdb-multiarch` configured for RV64 with both kernel and init
 /// symbols.
 fn attach_gdb(root: &Path, release: bool, port: u16, extra_args: &[String]) -> Result<(), String> {
+    let gdb = find_gdb()?;
     let out_dir = artifact_dir(root, release);
     let kernel = out_dir.join(KERNEL_PACKAGE);
     let init = out_dir.join(INIT_PACKAGE);
@@ -124,7 +196,7 @@ fn attach_gdb(root: &Path, release: bool, port: u16, extra_args: &[String]) -> R
         .flatten();
 
     exec_or_run(
-        Command::new("gdb-multiarch")
+        Command::new(gdb)
             .current_dir(root)
             .arg("-n")
             .args(["-ex", "set confirm off"])
@@ -174,20 +246,20 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
 /// Copies `elf` to `dest` without debug info (needs the `llvm-tools` rustup
 /// component).
 fn stripped_copy(elf: &Path, dest: &Path) -> Result<(), String> {
-    if let Some(objcopy) = llvm_objcopy() {
-        run(Command::new(objcopy)
-            .arg("--strip-debug")
-            .arg(elf)
-            .arg(dest))
-    } else {
+    let Some(objcopy) = llvm_objcopy() else {
         eprintln!(
             "xtask: llvm-objcopy not found (rustup component `llvm-tools`); embedding init with \
              debug info"
         );
-        fs::copy(elf, dest)
+        return fs::copy(elf, dest)
             .map(|_| ())
-            .map_err(|e| format!("failed to copy {}: {e}", elf.display()))
-    }
+            .map_err(|e| format!("failed to copy {}: {e}", elf.display()));
+    };
+
+    run(Command::new(objcopy)
+        .arg("--strip-debug")
+        .arg(elf)
+        .arg(dest))
 }
 
 /// `<sysroot>/lib/rustlib/<host triple>/bin/llvm-objcopy`
@@ -198,10 +270,12 @@ fn llvm_objcopy() -> Option<PathBuf> {
         .output()
         .ok()?;
     let sysroot = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    let bin_name = format!("llvm-objcopy{}", env::consts::EXE_SUFFIX);
+
     fs::read_dir(sysroot.join("lib").join("rustlib"))
         .ok()?
         .flatten()
-        .map(|entry| entry.path().join("bin").join("llvm-objcopy"))
+        .map(|entry| entry.path().join("bin").join(&bin_name))
         .find(|candidate| candidate.is_file())
 }
 
@@ -249,12 +323,13 @@ impl GdbStub {
         };
         let rel = if release { " --release" } else { "" };
         let port_flag =
-            if port == DEFAULT_GDB_PORT { String::new() } else { format!(" --gdb-port {port}") };
+            if port == DEFAULT_GDB_PORT { String::new() } else { format!(" --port {port}") };
         eprintln!("{label}: attach with `cargo xtask gdb{rel}{port_flag}`");
     }
 }
 
 fn qemu(root: &Path, kernel: &Path, options: &Options, stub: GdbStub) -> Result<(), String> {
+    let qemu_bin = find_qemu()?;
     stub.print_hint(options.release);
 
     let sbi = options
@@ -262,7 +337,7 @@ fn qemu(root: &Path, kernel: &Path, options: &Options, stub: GdbStub) -> Result<
         .as_deref()
         .map_or_else(|| "default".as_ref(), Path::as_os_str);
 
-    run(Command::new("qemu-system-riscv64")
+    run(Command::new(qemu_bin)
         .current_dir(root)
         .args(["-machine", "virt", "-m", "128M", "-nographic", "-serial", "mon:stdio"])
         .arg("-bios")
