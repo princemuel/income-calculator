@@ -12,6 +12,14 @@ allow-unwrap-in-tests                 = true
 allow-indexing-slicing-in-tests       = true
 module-items-ordered-within-groupings = "all"
 single-char-binding-names-threshold   = 12
+doc-valid-idents                      = [
+  "..",
+  "RavenOS",
+  "OpenSBI",
+  "RustSBI",
+  "NS16550A",
+  "QEMU"
+]
 
 # cognitive-complexity-threshold = 18
 # too-many-arguments-threshold = 12
