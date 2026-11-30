@@ -1,13 +1,12 @@
-//! Build/run helper: `cargo xtask <build|run|debug|gdb> [--release] [--sbi
-//! <path>] [--gdb] [--port <port>]`. Runs on the host; everything else in
-//! the workspace targets `riscv64gc-unknown-none-elf`.
+//! `cargo xtask <build|run|debug|gdb> [--release] [--sbi <path>] [--gdb]
+//! [--port <port>]`.
 #![expect(clippy::std_instead_of_alloc)]
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::{env, fs};
 
-const TARGET: &str = "riscv64gc-unknown-none-elf";
+const TARGET_TRIPLE: &str = "riscv64gc-unknown-none-elf";
 const KERNEL_PACKAGE: &str = "raven-kernel";
 const INIT_PACKAGE: &str = "raven-init";
 const DEFAULT_GDB_PORT: u16 = 1234;
@@ -125,7 +124,7 @@ where
 
         env::split_paths(&paths)
             .map(|dir| dir.join(bin_name.as_ref()))
-            .find(|full| full.is_file())
+            .find(|path| path.is_file())
     })
 }
 
@@ -288,7 +287,7 @@ fn cargo_build(
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     run(Command::new(cargo)
         .current_dir(root)
-        .args(["build", "--package", package, "--target", TARGET])
+        .args(["build", "--package", package, "--target", TARGET_TRIPLE])
         .args(release.then_some("--release"))
         .envs(init_elf.map(|path| ("RAVEN_INIT_ELF", path))))
 }
@@ -359,11 +358,11 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// `<target dir>/<triple>/<debug|release>`
 fn artifact_dir(root: &Path, release: bool) -> PathBuf {
     let target_dir = match env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) => root.join(dir), // `join` keeps an absolute path as-is
+        Some(dir) => root.join(dir),
         None => root.join("target"),
     };
     target_dir
-        .join(TARGET)
+        .join(TARGET_TRIPLE)
         .join(if release { "release" } else { "debug" })
 }
 
